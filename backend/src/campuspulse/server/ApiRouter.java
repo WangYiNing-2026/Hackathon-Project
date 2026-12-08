@@ -912,7 +912,7 @@ public class ApiRouter {
         String oldReminder = reg.getReminder();
         reg.setReminder(reminder.trim().toUpperCase());
         try {
-            // validation happens in the model (BUSINESS_RULES Ã‚Â§6)
+            
             reg.validateReminder(event);
         } catch (InvalidEventDataException e) {
             // failed change never persists: restore, then rethrow
@@ -1725,8 +1725,15 @@ public class ApiRouter {
         Event[] context = eventManager.getChatbotContext(question.trim(),
                 LocalDate.now());
 
+        // seats left per context event, so the AI can answer
+        // availability questions from real registration numbers
+        int[] seatsLeft = new int[context.length];
+        for (int i = 0; i < context.length; i++) {
+            seatsLeft[i] = registrationManager.seatsLeft(eventManager, context[i]);
+        }
+
         String answer = aiAssistant.askCampusPulseWithFallback(question.trim(),
-                context, historyUser, historyAssistant);
+                context, seatsLeft, historyUser, historyAssistant);
 
         sessionManager.appendChatHistory(token, question.trim(), answer);
 
@@ -1743,6 +1750,10 @@ public class ApiRouter {
         String reply = answer.toLowerCase(java.util.Locale.ROOT);
         for (Event event : context) {
             if (count == matched.length) break;
+            // full events (no seats left) are never recommended as cards
+            if (registrationManager.seatsLeft(eventManager, event) <= 0) {
+                continue;
+            }
             if (reply.contains(event.getTitle().toLowerCase(java.util.Locale.ROOT))) {
                 matched[count++] = eventJson(event, false, false);
             }
@@ -2180,6 +2191,18 @@ public class ApiRouter {
         return jsonArray(rows);
     }
 
+    /**
+     * Seats left for the first {@code count} events of the context
+     * array, aligned so the AI chatbot gets real availability data.
+     */
+    private int[] clubSeatsLeft(Event[] context, int count) {
+        int[] seats = new int[count];
+        for (int i = 0; i < count; i++) {
+            seats[i] = registrationManager.seatsLeft(eventManager, context[i]);
+        }
+        return seats;
+    }
+
     private String clubEva(HttpExchange exchange, String method, ClubAdmin admin)
             throws IOException, CampusPulseException {
         String token = getSessionToken(exchange);
@@ -2213,7 +2236,8 @@ public class ApiRouter {
                     .append(event.getStatus()).append(", ").append(registrationManager.getByEvent(event.getId()).length)
                     .append(" registrations\n");
         }
-        String answer = aiAssistant.askClubWithFallback(question, java.util.Arrays.copyOf(context, count),
+        String answer = aiAssistant.askClubWithFallback(question,
+                java.util.Arrays.copyOf(context, count), clubSeatsLeft(context, count),
                 questions, answers, aggregate.toString());
         sessionManager.appendChatHistory(token, question, answer);
         return "{\"answer\":" + JsonUtil.quoted(answer)

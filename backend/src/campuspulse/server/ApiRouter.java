@@ -1732,6 +1732,13 @@ public class ApiRouter {
             seatsLeft[i] = registrationManager.seatsLeft(eventManager, context[i]);
         }
 
+        // a full event is dropped from the AI context unless the question
+        // names it (or its club) explicitly - the model kept mentioning
+        // full events when they were in the prompt, so it simply cannot
+        // see them for general availability/deadline questions
+        context = dropFullEventsUnlessNamed(question.trim(), context, seatsLeft);
+        seatsLeft = alignmentOf(seatsLeft, context);
+
         String answer = aiAssistant.askCampusPulseWithFallback(question.trim(),
                 context, seatsLeft, historyUser, historyAssistant);
 
@@ -1742,6 +1749,44 @@ public class ApiRouter {
                 + ",\"events\":" + evaRecommendations(context, answer) + "}";
         CampusPulseServer.sendJson(exchange, 200,
                 JsonUtil.success("Answer ready", data));
+    }
+
+    /**
+     * Removes full events (0 seats left) from the chatbot context
+     * unless the question names the event (or its club) explicitly -
+     * asking "which events still have seats" or "what is closing soon"
+     * should never surface a full event in the AI's answer. Direct
+     * questions like "Is Tiny Talk full?" still work because the
+     * named event stays in the context.
+     */
+    private Event[] dropFullEventsUnlessNamed(String question, Event[] context,
+            int[] seatsLeft) {
+        String lower = question.toLowerCase(java.util.Locale.ROOT);
+        Event[] kept = new Event[context.length];
+        int count = 0;
+        for (int i = 0; i < context.length; i++) {
+            Event event = context[i];
+            boolean full = seatsLeft[i] <= 0;
+            boolean named = lower.contains(event.getTitle().toLowerCase(java.util.Locale.ROOT))
+                    || lower.contains(event.getClub().toLowerCase(java.util.Locale.ROOT))
+                    || lower.contains(event.getId().toLowerCase(java.util.Locale.ROOT));
+            if (full && !named) {
+                continue;
+            }
+            kept[count++] = event;
+        }
+        return java.util.Arrays.copyOf(kept, count);
+    }
+
+    /** Re-aligns a per-event array after the context array shrunk. */
+    private int[] alignmentOf(int[] oldSeats, Event[] newContext) {
+        int[] result = new int[newContext.length];
+        for (int i = 0; i < newContext.length && i < oldSeats.length; i++) {
+            Event event = newContext[i];
+            // seats belong to events, so recompute rather than re-index
+            result[i] = registrationManager.seatsLeft(eventManager, event);
+        }
+        return result;
     }
 
     private String evaRecommendations(Event[] context, String answer) {
